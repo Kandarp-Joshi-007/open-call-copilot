@@ -40,7 +40,7 @@ export class MeetingDetector {
   private async poll(initial = false): Promise<void> {
     const now = await micUsers();
     for (const app of now) {
-      // Apps already in a call when Mynah starts do not trigger a prompt.
+      // Apps already in a call when the app starts do not trigger a prompt.
       if (!this.inUse.has(app) && !initial) this.onStart(app);
     }
     this.inUse = now;

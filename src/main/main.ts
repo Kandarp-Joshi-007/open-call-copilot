@@ -8,7 +8,7 @@ import { LiveController, formatTranscript, writeNotes } from "./live";
 import { MeetingDetector } from "./meetings";
 import { ChatGPTProvider, listChatGPTModels, pickFastModel } from "./providers/chatgpt";
 import { CLAUDE_MODELS, ClaudeProvider } from "./providers/claude";
-import { loadSettings, saveSettings, toPublic } from "./settings";
+import { canStoreKey, loadSettings, saveSettings, toPublic } from "./settings";
 import { DocumentStore, SessionStore, summarize } from "./store";
 import { Transcriber } from "./stt";
 
@@ -32,6 +32,8 @@ const toDashboard = (channel: MainEvent, payload?: unknown) => dashboard?.webCon
 const toOverlay = (channel: MainEvent, payload?: unknown) => overlay?.webContents.send(channel, payload);
 const sessionsChanged = () => toDashboard("sessions-changed");
 const publicSettings = () => toPublic(settings, chatgptAuth.account);
+const notesModel = () => (settings.provider === "chatgpt" ? settings.chatgptNotesModel : settings.notesModel);
+const notesDeps = () => ({ provider: () => provider, notesModel, docs, store: sessions, sessionsChanged });
 
 function makeProvider(): LlmProvider {
   return settings.provider === "chatgpt"
@@ -60,11 +62,17 @@ async function models(): Promise<ModelOption[]> {
 /** Chooses the fast default when no ChatGPT model is set, or the saved one is gone. */
 async function ensureChatGPTModel(): Promise<void> {
   const list = await chatgptModels();
-  if (list.length && !list.some((m) => m.id === settings.chatgptModel)) {
-    settings = { ...settings, chatgptModel: pickFastModel(list) };
-    saveSettings(settings);
-    provider = makeProvider();
-  }
+  if (!list.length) return;
+  const has = (id: string) => list.some((m) => m.id === id);
+  if (has(settings.chatgptModel) && (!settings.chatgptNotesModel || has(settings.chatgptNotesModel))) return;
+  settings = {
+    ...settings,
+    chatgptModel: has(settings.chatgptModel) ? settings.chatgptModel : pickFastModel(list),
+    // A notes model that is gone falls back to the answer model.
+    chatgptNotesModel: has(settings.chatgptNotesModel) ? settings.chatgptNotesModel : "",
+  };
+  saveSettings(settings);
+  provider = makeProvider();
 }
 
 // ---- Windows -------------------------------------------------------------------
@@ -94,19 +102,31 @@ function keepLinksOutside(win: BrowserWindow): void {
   });
 }
 
+/**
+ * Applies "Hide the assistant from screen sharing" to every window we own. Native
+ * surfaces (toasts, message boxes) are not windows of ours and stay visible to
+ * a screen share, so they are avoided while the setting is on.
+ */
+function applyCaptureProtection(): void {
+  for (const win of [dashboard, overlay]) {
+    if (win && !win.isDestroyed()) win.setContentProtection(settings.hideFromCapture);
+  }
+}
+
 function createDashboard(): void {
   dashboard = new BrowserWindow({
     width: 1180,
     height: 760,
     minWidth: 860,
     minHeight: 520,
-    title: "Mynah",
+    title: "Virtual Call Assistant",
     backgroundColor: "#111318",
     titleBarStyle: "hidden",
     titleBarOverlay: { color: "#111318", symbolColor: "#c9cdd6", height: 36 },
     webPreferences: webPreferences(),
   });
   keepLinksOutside(dashboard);
+  applyCaptureProtection();
   dashboard.loadFile(path.join(here, "renderer", "dashboard.html"));
   dashboard.on("closed", () => {
     dashboard = null;
@@ -132,7 +152,7 @@ function createOverlay(): BrowserWindow {
     y: area.y + 40,
     minWidth: 360,
     minHeight: 420,
-    title: "Mynah - Live",
+    title: "Virtual Call Assistant - Live",
     backgroundColor: "#111318",
     titleBarStyle: "hidden",
     titleBarOverlay: { color: "#111318", symbolColor: "#c9cdd6", height: 40 },
@@ -140,6 +160,7 @@ function createOverlay(): BrowserWindow {
   });
   win.setAlwaysOnTop(settings.alwaysOnTop, "floating");
   win.setOpacity(Math.min(1, Math.max(0.3, settings.opacity)));
+  win.setContentProtection(settings.hideFromCapture);
   keepLinksOutside(win);
   win.loadFile(path.join(here, "renderer", "overlay.html"));
   // Closing the live window ends the session.
@@ -204,7 +225,7 @@ async function endLive(): Promise<void> {
     if (reopened) await new Promise<void>((res) => dashboard!.webContents.once("did-finish-load", () => res()));
     if (record) {
       toDashboard("open-session", record.id);
-      await writeNotes(record, { provider: () => provider, docs, store: sessions, sessionsChanged });
+      await writeNotes(record, notesDeps());
     }
   } finally {
     ending = false;
@@ -227,7 +248,11 @@ transcriber.on("status", (status) => {
   toOverlay("stt-status", status);
 });
 transcriber.on("error", (err) => console.error("[stt]", err));
-transcriber.on("segment", (speaker: Speaker, text: string) => live.onSegment(speaker, text));
+// Live captions while the caller is still speaking (not in a mock interview: there the caller is us).
+transcriber.on("partial", (speaker: Speaker, text: string) => {
+  if (live.active && live.record?.kind !== "mock") toOverlay("partial", { speaker, text });
+});
+transcriber.on("segment", (speaker: Speaker, text: string, at: number, durationMs: number) => live.onSegment(speaker, text, at, durationMs));
 
 // ---- IPC -------------------------------------------------------------------------------
 
@@ -236,6 +261,10 @@ function registerIpc(): void {
   ipcMain.handle("settings:get", () => publicSettings());
   ipcMain.handle("settings:set", (_e, update: SettingsUpdate) => {
     const previous = settings;
+    // The key is only ever stored encrypted. Say so instead of dropping it quietly.
+    if (update.apiKey && !canStoreKey()) {
+      throw new Error("This PC cannot encrypt the API key, so it was not saved. Clear the key field and set the ANTHROPIC_API_KEY environment variable instead.");
+    }
     settings = { ...settings, ...update, apiKey: update.apiKey ?? previous.apiKey };
     if (!settings.modelDir?.trim()) settings.modelDir = previous.modelDir;
     saveSettings(settings);
@@ -245,6 +274,8 @@ function registerIpc(): void {
     else meetings.stop();
     overlay?.setAlwaysOnTop(settings.alwaysOnTop, "floating");
     overlay?.setOpacity(Math.min(1, Math.max(0.3, settings.opacity)));
+    applyCaptureProtection();
+    toOverlay("settings-changed", publicSettings());
     return publicSettings();
   });
   ipcMain.handle("chatgpt:signin", async () => {
@@ -296,7 +327,7 @@ function registerIpc(): void {
     const r = sessions.get(id);
     // Without a saved transcript there is nothing to rewrite the notes from.
     if (!r || r.state !== "ended" || r.generating || !r.segments.length) return;
-    const error = await writeNotes(r, { provider: () => provider, docs, store: sessions, sessionsChanged });
+    const error = await writeNotes(r, notesDeps());
     if (error) throw new Error(error);
   });
   ipcMain.handle("ask-ai", async (_e, id: string, question: string) => {
@@ -358,6 +389,9 @@ function registerIpc(): void {
   ipcMain.on("live:speaking-done", () => live.speakingDone());
   ipcMain.handle("live:end", () => endLive());
   ipcMain.on("live:capture-failed", (_e, message: string) => {
+    // The live window shows the same warning itself; a message box is a
+    // native window that a screen share would show.
+    if (settings.hideFromCapture) return;
     dialog.showMessageBox(overlay ?? dashboard!, { type: "warning", message: "Could not capture audio", detail: message });
   });
 }
@@ -373,6 +407,7 @@ app.whenReady().then(async () => {
   live = new LiveController({
     provider: () => provider,
     settings: () => settings,
+    notesModel,
     docs,
     store: sessions,
     transcriber,
@@ -382,7 +417,17 @@ app.whenReady().then(async () => {
   });
   meetings = new MeetingDetector((appName) => {
     if (live.active) return;
-    const note = new Notification({ title: "Meeting started?", body: `${appName} is using your microphone. Click to start a Mynah session.` });
+    if (settings.hideFromCapture && dashboard) {
+      // A Windows toast would appear in a shared screen: ask inside the app
+      // and flash the taskbar button instead.
+      toDashboard("meeting-detected", appName);
+      if (!dashboard.isFocused()) {
+        dashboard.flashFrame(true);
+        dashboard.once("focus", () => dashboard?.flashFrame(false));
+      }
+      return;
+    }
+    const note = new Notification({ title: "Meeting started?", body: `${appName} is using your microphone. Click to start a session.` });
     note.on("click", () => {
       showDashboard();
       toDashboard("meeting-detected", appName);

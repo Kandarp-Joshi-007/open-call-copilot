@@ -13,20 +13,51 @@ const SAMPLE_RATE = 16000;
 interface Channel {
   vad: any;
   pending: Float32Array;
+  /** The speech heard so far in the segment that is still open (for live partials). */
+  speech: Float32Array[];
+  speechLength: number;
+  /** The last few windows before speech was detected, so the first word is not clipped. */
+  preroll: Float32Array[];
+  /** speechLength when the last partial decode started. */
+  partialAt: number;
+  /** Bumped when a segment closes, so a late partial never overwrites its final text. */
+  generation: number;
+}
+
+// While the caller is still talking, the speech so far is decoded this often
+// and shown as a live caption. The final decode replaces it when they pause.
+const PARTIAL_EVERY_SAMPLES = Math.round(0.6 * SAMPLE_RATE);
+const PREROLL_WINDOWS = 12; // 12 x 512 samples = 0.38 s
+// Partials are only worth it for the caller: their words drive the answer.
+const PARTIAL_SPEAKERS: Speaker[] = ["them"];
+
+/** One finished stretch of speech waiting to be decoded. */
+interface Job {
+  speaker: Speaker;
+  samples: Float32Array;
+  /** When the speech ended (the VAD closed the segment). */
+  at: number;
 }
 
 /**
  * Local speech-to-text: Silero VAD cuts each audio source at pauses and
  * Parakeet TDT (non-streaming) decodes every finished segment.
- * Emits ("segment", speaker, text) and ("status", SttStatus).
+ * While the caller is still speaking, the speech so far is decoded about every
+ * 0.6 s and emitted as ("partial", speaker, text), replaced by the final segment.
+ * Emits ("segment", speaker, text, endedAt, durationMs) and ("status", SttStatus).
  */
 export class Transcriber extends EventEmitter {
   status: SttStatus = { state: "loading" };
   private recognizer: any = null;
   private channels = new Map<Speaker, Channel>();
   private vadModel = "";
-  // One queue for both speakers keeps segments in the order they ended.
-  private queue: Promise<void> = Promise.resolve();
+  // One recognizer decodes one segment at a time. The caller's speech goes
+  // first: their question must not wait behind the user's own long answer.
+  // Listeners put segments back in spoken order using the end time.
+  private jobs: Job[] = [];
+  private working: Promise<void> | null = null;
+  /** The live partial decode in progress, if any. Finished segments wait for it. */
+  private partial: Promise<void> | null = null;
 
   get ready(): boolean {
     return this.status.state === "ready";
@@ -63,6 +94,12 @@ export class Transcriber extends EventEmitter {
     }
   }
 
+  /** True while this speaker is still talking or their last sentence is waiting to be decoded. */
+  isSpeaking(speaker: Speaker): boolean {
+    const ch = this.channels.get(speaker);
+    return Boolean(ch && (ch.speechLength > 0 || ch.vad.isDetected())) || this.jobs.some((j) => j.speaker === speaker);
+  }
+
   /** samples: 16 kHz mono floats in [-1, 1], any chunk length. */
   feed(speaker: Speaker, samples: Float32Array): void {
     if (!this.ready) return;
@@ -74,11 +111,51 @@ export class Transcriber extends EventEmitter {
 
     let offset = 0;
     while (merged.length - offset >= windowSize) {
-      ch.vad.acceptWaveform(merged.subarray(offset, offset + windowSize));
+      const window = merged.slice(offset, offset + windowSize);
+      ch.vad.acceptWaveform(window);
       offset += windowSize;
+      this.track(ch, window);
       this.drain(speaker, ch);
     }
     ch.pending = merged.slice(offset);
+    if (PARTIAL_SPEAKERS.includes(speaker)) this.maybePartial(speaker, ch);
+  }
+
+  /** Keeps the open segment's audio, so it can be decoded before the speaker pauses. */
+  private track(ch: Channel, window: Float32Array): void {
+    if (ch.vad.isDetected()) {
+      if (!ch.speechLength) {
+        ch.speech = [...ch.preroll];
+        ch.speechLength = ch.preroll.reduce((n, w) => n + w.length, 0);
+      }
+      ch.speech.push(window);
+      ch.speechLength += window.length;
+    } else {
+      ch.preroll.push(window);
+      if (ch.preroll.length > PREROLL_WINDOWS) ch.preroll.shift();
+    }
+  }
+
+  private maybePartial(speaker: Speaker, ch: Channel): void {
+    if (!ch.speechLength || ch.speechLength - ch.partialAt < PARTIAL_EVERY_SAMPLES) return;
+    // Finished segments come first; a partial never delays a final result.
+    if (this.partial || this.working || this.jobs.length) return;
+    ch.partialAt = ch.speechLength;
+    const samples = new Float32Array(ch.speechLength);
+    let o = 0;
+    for (const w of ch.speech) {
+      samples.set(w, o);
+      o += w.length;
+    }
+    const generation = ch.generation;
+    this.partial = (async () => {
+      try {
+        const text = await this.recognize(samples);
+        if (text && generation === ch.generation) this.emit("partial", speaker, text);
+      } catch {
+        // A failed partial is not worth reporting: the final decode follows.
+      }
+    })().finally(() => (this.partial = null));
   }
 
   /** Decodes whatever speech is still buffered and resolves once all segments are emitted. */
@@ -88,7 +165,7 @@ export class Transcriber extends EventEmitter {
       this.drain(speaker, ch);
       ch.pending = new Float32Array(0);
     }
-    await this.queue;
+    await this.working;
   }
 
   private channel(speaker: Speaker): Channel {
@@ -111,7 +188,7 @@ export class Transcriber extends EventEmitter {
         },
         60,
       );
-      ch = { vad, pending: new Float32Array(0) };
+      ch = { vad, pending: new Float32Array(0), speech: [], speechLength: 0, preroll: [], partialAt: 0, generation: 0 };
       this.channels.set(speaker, ch);
     }
     return ch;
@@ -122,18 +199,31 @@ export class Transcriber extends EventEmitter {
       // false = copy the samples; Electron forbids N-API external buffers.
       const segment = ch.vad.front(false);
       ch.vad.pop();
-      const samples: Float32Array = segment.samples;
-      this.queue = this.queue.then(() => this.decode(speaker, samples));
+      this.jobs.push({ speaker, samples: segment.samples, at: Date.now() });
+      ch.generation++;
+      ch.speech = [];
+      ch.speechLength = 0;
+      ch.partialAt = 0;
     }
+    if (this.jobs.length) this.working ??= this.work().finally(() => (this.working = null));
   }
 
-  private async decode(speaker: Speaker, samples: Float32Array): Promise<void> {
+  private async work(): Promise<void> {
+    await this.partial; // one decode at a time on the shared recognizer
+    while (this.jobs.length) await this.decode(nextJob(this.jobs));
+  }
+
+  private async recognize(samples: Float32Array): Promise<string> {
+    const stream = this.recognizer.createStream();
+    stream.acceptWaveform({ sampleRate: SAMPLE_RATE, samples });
+    await this.recognizer.decodeAsync(stream);
+    return this.recognizer.getResult(stream).text.trim();
+  }
+
+  private async decode({ speaker, samples, at }: Job): Promise<void> {
     try {
-      const stream = this.recognizer.createStream();
-      stream.acceptWaveform({ sampleRate: SAMPLE_RATE, samples });
-      await this.recognizer.decodeAsync(stream);
-      const text: string = this.recognizer.getResult(stream).text.trim();
-      if (text) this.emit("segment", speaker, text);
+      const text = await this.recognize(samples);
+      if (text) this.emit("segment", speaker, text, at, Math.round((samples.length / SAMPLE_RATE) * 1000));
     } catch (err) {
       this.emit("error", err);
     }
@@ -143,4 +233,10 @@ export class Transcriber extends EventEmitter {
     this.status = status;
     this.emit("status", status);
   }
+}
+
+/** Removes and returns the next segment to decode: the caller's oldest, else the oldest. */
+export function nextJob<T extends { speaker: Speaker }>(jobs: T[]): T {
+  const i = jobs.findIndex((j) => j.speaker === "them");
+  return jobs.splice(Math.max(i, 0), 1)[0];
 }

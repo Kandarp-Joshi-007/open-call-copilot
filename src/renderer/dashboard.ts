@@ -186,12 +186,12 @@ function transcriptPanel(r: SessionRecord): HTMLElement {
     at: s.at,
     el: h("div", { class: "line" }, h("span", { class: "t" }, clock(s.at - t0)), h("b", { class: s.speaker }, s.speaker === "me" ? "Me" : them), h("span", {}, s.text)),
   }));
-  // Mynah's suggestions, shown where they happened in the call.
+  // The assistant's suggestions, shown where they happened in the call.
   for (const a of r.answers) {
     if (a.kind === "interviewer") continue;
     const md = h("div", { class: "md" });
     renderMarkdown(md, a.text);
-    items.push({ at: a.at + 1, el: h("div", { class: "suggestion" }, h("div", { class: "muted small-text" }, `Mynah ${a.kind === "chat" ? "chat" : a.kind}${a.auto ? " (auto)" : ""} · ${clock(a.at - t0)}`), md) });
+    items.push({ at: a.at + 1, el: h("div", { class: "suggestion" }, h("div", { class: "muted small-text" }, `Assistant ${a.kind === "chat" ? "chat" : a.kind}${a.auto ? " (auto)" : ""} · ${clock(a.at - t0)}`), md) });
   }
   items.sort((a, b) => a.at - b.at);
   return h("div", { class: "transcript" }, ...items.map((i) => i.el));
@@ -421,6 +421,13 @@ $("btn-upload").addEventListener("click", async () => {
 
 // ---- Settings ---------------------------------------------------------------------------------------
 
+const CAPTURE_NOTE: Record<PublicSettings["captureProtection"], string> = {
+  hidden:
+    "When you share your whole screen, viewers see the desktop behind the assistant instead of its windows. Windows does not guarantee this for every capture tool, so check with a test call first. The taskbar button stays visible, and sharing a single app window is still the surest way to keep other windows private.",
+  "blacked-out": "This version of Windows shows a black rectangle in place of the assistant's windows on a shared screen. Windows 10 version 2004 or later leaves them out completely.",
+  unsupported: "Not known to work on this system: the assistant's windows may still appear on a shared screen.",
+};
+
 function showProvider(): void {
   const id = $<HTMLSelectElement>("provider").value;
   $("provider-chatgpt").hidden = id !== "chatgpt";
@@ -448,6 +455,8 @@ async function renderSettings(): Promise<void> {
   $<HTMLInputElement>("auto-answer").checked = settings.autoAnswer;
   $<HTMLInputElement>("always-on-top").checked = settings.alwaysOnTop;
   $<HTMLInputElement>("opacity").value = String(settings.opacity);
+  $<HTMLInputElement>("hide-from-capture").checked = settings.hideFromCapture;
+  $("hide-from-capture-note").textContent = CAPTURE_NOTE[settings.captureProtection];
   $<HTMLInputElement>("detect-meetings").checked = settings.detectMeetings;
   $<HTMLInputElement>("model-dir").value = settings.modelDir;
   $<HTMLInputElement>("mock-questions").value = String(settings.mockQuestions);
@@ -456,6 +465,8 @@ async function renderSettings(): Promise<void> {
   const models = await api.models().catch(() => []);
   $("default-model").replaceChildren(...models.map((m) => new Option(m.name, m.id)));
   $<HTMLSelectElement>("default-model").value = settings.provider === "chatgpt" ? settings.chatgptModel : settings.model;
+  $("notes-model").replaceChildren(new Option("Same as live answers", ""), ...models.map((m) => new Option(m.name, m.id)));
+  $<HTMLSelectElement>("notes-model").value = settings.provider === "chatgpt" ? settings.chatgptNotesModel : settings.notesModel;
 }
 
 function renderVoices(): void {
@@ -501,7 +512,7 @@ $("btn-chatgpt-signin").addEventListener("click", async () => {
 $("btn-chatgpt-signout").addEventListener("click", async () => {
   const revoked = await api.chatgptSignOut();
   settings = await api.getSettings();
-  $("chatgpt-status").textContent = revoked ? "Signed out." : "Signed out on this PC, but OpenAI did not confirm it. You can disconnect Mynah in ChatGPT settings.";
+  $("chatgpt-status").textContent = revoked ? "Signed out." : "Signed out on this PC, but OpenAI did not confirm it. You can disconnect Virtual Call Assistant in ChatGPT settings.";
   await renderSettings();
 });
 $("btn-chatgpt-usage").addEventListener("click", () => void api.openUsage());
@@ -509,18 +520,27 @@ $("btn-chatgpt-usage").addEventListener("click", () => void api.openUsage());
 $("btn-settings-save").addEventListener("click", async () => {
   const key = $<HTMLInputElement>("api-key").value.trim();
   const model = $<HTMLSelectElement>("default-model").value;
-  settings = await api.saveSettings({
+  const notesModel = $<HTMLSelectElement>("notes-model").value;
+  const saved = await api.saveSettings({
     ...(key ? { apiKey: key } : {}),
     ...(model ? (settings.provider === "chatgpt" ? { chatgptModel: model } : { model }) : {}),
+    // Only when the model list loaded: an empty list must not clear the choice.
+    ...($<HTMLSelectElement>("notes-model").options.length > 1 ? (settings.provider === "chatgpt" ? { chatgptNotesModel: notesModel } : { notesModel }) : {}),
     liveEffort: $<HTMLSelectElement>("live-effort").value as PublicSettings["liveEffort"],
     autoAnswer: $<HTMLInputElement>("auto-answer").checked,
     alwaysOnTop: $<HTMLInputElement>("always-on-top").checked,
     opacity: Number($<HTMLInputElement>("opacity").value),
+    hideFromCapture: $<HTMLInputElement>("hide-from-capture").checked,
     detectMeetings: $<HTMLInputElement>("detect-meetings").checked,
     modelDir: $<HTMLInputElement>("model-dir").value.trim(),
     interviewerVoice: $<HTMLSelectElement>("voice").value,
     mockQuestions: Math.min(20, Math.max(2, Number($<HTMLInputElement>("mock-questions").value) || 6)),
+  }).catch((err) => {
+    $("settings-saved").textContent = errorText(err);
+    return null;
   });
+  if (!saved) return;
+  settings = saved;
   $<HTMLInputElement>("api-key").value = "";
   await renderSettings();
   $("settings-saved").textContent = "Saved.";

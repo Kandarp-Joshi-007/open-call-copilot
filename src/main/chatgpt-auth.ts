@@ -1,6 +1,6 @@
 // "Sign in with ChatGPT" with ChatGPT plan usage, for open-source local apps:
 // https://developers.openai.com/siwc/token-sharing-open-source
-// First sign-in registers Mynah with client_id=dynamic_agent_client and gets
+// First sign-in registers the app with client_id=dynamic_agent_client and gets
 // back an issued client ID (oaiapp_...) that is reused from then on. No client
 // secret or partner key is involved; PKCE protects the code exchange.
 import { app, safeStorage, shell } from "electron";
@@ -19,7 +19,7 @@ const JWKS = createRemoteJWKSet(new URL(`${ISSUER}/.well-known/jwks.json`));
 export const RESOURCE = "https://api.openai.com/v1";
 const SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 const PLAN_SCOPE = "chatgpt.tokens.use.direct";
-const APP_NAME = "Mynah";
+const APP_NAME = "Virtual Call Assistant";
 const CALLBACK_PATH = "/auth/callback";
 const PREFERRED_PORT = 1455;
 const SIGN_IN_TIMEOUT_MS = 5 * 60 * 1000;
@@ -146,7 +146,7 @@ export class ChatGPTAuth {
 
       const scopes = (tokens.scope ?? "").split(" ").filter(Boolean);
       if (!scopes.includes(PLAN_SCOPE)) {
-        throw new SignInError("ChatGPT plan use was not granted. Allow it for Mynah at chatgpt.com/settings, then sign in again.");
+        throw new SignInError("ChatGPT plan use was not granted. Allow it for Virtual Call Assistant at chatgpt.com/settings, then sign in again.");
       }
 
       this.creds = {
@@ -259,8 +259,8 @@ export class ChatGPTAuth {
       res.writeHead(ok ? 200 : 400, { "content-type": "text/html; charset=utf-8" });
       res.end(
         ok
-          ? "<p style='font:16px system-ui;margin:3em'>Signed in. You can close this tab and go back to Mynah.</p>"
-          : "<p style='font:16px system-ui;margin:3em'>This sign-in link is not valid any more. Start again from Mynah.</p>",
+          ? "<p style='font:16px system-ui;margin:3em'>Signed in. You can close this tab and go back to Virtual Call Assistant.</p>"
+          : "<p style='font:16px system-ui;margin:3em'>This sign-in link is not valid any more. Start again from Virtual Call Assistant.</p>",
       );
       // A callback with the wrong state is ignored; keep waiting for the real one.
       if (ok) {

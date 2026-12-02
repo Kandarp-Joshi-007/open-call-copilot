@@ -87,12 +87,17 @@ export interface Settings {
   /** Default ChatGPT model slug; "" until the account's catalog is loaded. */
   chatgptModel: string;
   apiKey: string;
-  /** Default Claude model. */
+  /** Default Claude model for live answers. */
   model: string;
+  /** Models that write the notes and feedback after a call; "" uses the session's answer model. */
+  notesModel: string;
+  chatgptNotesModel: string;
   liveEffort: Effort;
   autoAnswer: boolean;
   alwaysOnTop: boolean;
   opacity: number;
+  /** Keep the assistant's windows out of screen sharing and recording (best effort, see privacy.ts). */
+  hideFromCapture: boolean;
   modelDir: string;
   detectMeetings: boolean;
   /** speechSynthesis voice name for the mock interviewer; "" = system default. */
@@ -103,6 +108,8 @@ export interface Settings {
 /** What the renderer sees: the API key itself never leaves the main process. */
 export type PublicSettings = Omit<Settings, "apiKey"> & {
   hasApiKey: boolean;
+  /** What "hideFromCapture" does on this PC. */
+  captureProtection: "hidden" | "blacked-out" | "unsupported";
   /** Email of the signed-in ChatGPT account, or null. */
   chatgptAccount: string | null;
 };
@@ -123,6 +130,8 @@ export interface AnswerEvent {
   delta?: string;
   done?: boolean;
   error?: string;
+  /** Replaced by a fuller answer to the same question: the card is removed. */
+  superseded?: boolean;
 }
 
 export interface AskEvent {
@@ -139,6 +148,7 @@ export interface SttStatus {
 
 export type MainEvent =
   | "segment"
+  | "partial"
   | "answer"
   | "stt-status"
   | "sessions-changed"
@@ -146,7 +156,8 @@ export type MainEvent =
   | "auto-answer"
   | "ask-ai"
   | "meeting-detected"
-  | "open-session";
+  | "open-session"
+  | "settings-changed";
 
 export interface MynahApi {
   // Settings and accounts
@@ -189,6 +200,8 @@ export interface MynahApi {
   captureFailed(message: string): void;
 
   on(event: "segment", cb: (seg: Segment) => void): void;
+  /** The caller's words so far, while they are still speaking. Replaced by the next "segment". */
+  on(event: "partial", cb: (p: { speaker: Speaker; text: string }) => void): void;
   on(event: "answer", cb: (ev: AnswerEvent) => void): void;
   on(event: "stt-status", cb: (status: SttStatus) => void): void;
   on(event: "sessions-changed", cb: () => void): void;
@@ -197,4 +210,5 @@ export interface MynahApi {
   on(event: "ask-ai", cb: (ev: AskEvent) => void): void;
   on(event: "meeting-detected", cb: (app: string) => void): void;
   on(event: "open-session", cb: (id: string) => void): void;
+  on(event: "settings-changed", cb: (settings: PublicSettings) => void): void;
 }

@@ -3,11 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
-  "description": "Real-time call assistant: local Parakeet speech-to-text + Claude answers, practice feedback and a knowledge base.",
+  "description": "Real-time call assistant for Windows: local Parakeet speech-to-text, answers from ChatGPT or Claude, call notes and mock interviews.",
   "main": "dist/main.mjs",
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit",
+    "test": "node scripts/test.mjs",
+    "test:e2e": "node build.mjs && node test/e2e/privacy.mjs",
     "start": "node build.mjs && electron .",
     "models": "node scripts/download-models.mjs"
   },
@@ -24,6 +26,7 @@
     "@types/node": "26.6.5",
     "electron": "45.0.0",
     "esbuild": "0.28.2",
+    "playwright-core": "1.63.0",
     "typescript": "7.0.2"
   }
 }

@@ -3,13 +3,13 @@
   <head>
     <meta charset="utf-8" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; img-src 'self' data:" />
-    <title>Mynah</title>
+    <title>Virtual Call Assistant</title>
     <link rel="stylesheet" href="styles.css" />
     <link rel="stylesheet" href="dashboard.css" />
   </head>
   <body>
     <header class="titlebar">
-      <span class="brand"><span class="logo">M</span>Mynah</span>
+      <span class="brand"><span class="logo">V</span>Virtual Call Assistant</span>
     </header>
 
     <div class="shell">
@@ -128,7 +128,8 @@
 
             <div class="card stack">
               <h2>Answers</h2>
-              <label class="field"><span>Default model</span><select id="default-model"></select></label>
+              <label class="field"><span>Default model for live answers</span><select id="default-model"></select></label>
+              <label class="field"><span>Model for notes and feedback</span><select id="notes-model"></select></label>
               <label class="field"><span>Answer depth</span>
                 <select id="live-effort">
                   <option value="low">Fast (recommended for live calls)</option>
@@ -143,6 +144,8 @@
               <h2>Live window</h2>
               <label class="check"><input type="checkbox" id="always-on-top" /> Keep the live window on top of other windows</label>
               <label class="field"><span>Opacity</span><input id="opacity" type="range" min="0.4" max="1" step="0.02" /></label>
+              <label class="check"><input type="checkbox" id="hide-from-capture" /> Hide the assistant's windows from screen sharing and recording</label>
+              <p id="hide-from-capture-note" class="muted small-text"></p>
               <p class="muted small-text">Hotkeys during a session: <kbd>Ctrl+Alt+Enter</kbd> answer · <kbd>Ctrl+Alt+S</kbd> screenshot · <kbd>Ctrl+Alt+H</kbd> show/hide</p>
             </div>
 
@@ -177,7 +180,7 @@
         <div class="modal-body">
           <div class="kind-cards">
             <button type="button" class="kind-card" data-kind="real">
-              <b>Real Session</b><span class="muted">Connect to your actual call. Mynah listens to the call audio and your mic.</span>
+              <b>Real Session</b><span class="muted">Connect to your actual call. The assistant listens to the call audio and your mic.</span>
             </button>
             <button type="button" class="kind-card" data-kind="mock">
               <b>Mock Session</b><span class="muted">Practise against an AI interviewer that asks questions out loud.</span>
@@ -205,7 +208,7 @@
             <div><button type="button" id="btn-f-upload-docs" class="small">Upload documents</button></div>
           </div>
           <label class="field"><span>Instructions <small id="f-count" class="muted"></small></span>
-            <textarea id="f-instructions" rows="5" placeholder="Paste the job description, or tell Mynah how to answer (tone, length, preferred language for code...)"></textarea>
+            <textarea id="f-instructions" rows="5" placeholder="Paste the job description, or tell the assistant how to answer (tone, length, preferred language for code...)"></textarea>
           </label>
           <label class="check"><input type="checkbox" id="f-save" checked /> Save transcript after the call</label>
           <p id="f-error" class="error-text small-text"></p>

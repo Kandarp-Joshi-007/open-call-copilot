@@ -16,6 +16,7 @@ window.__startCapture = async () => {
   try {
     await capture.start({ system: record?.kind !== "mock", mic: true }, (speaker, samples) => api.sendAudio(speaker, samples));
     capturing = true;
+    callHeardAt = Date.now();
     meterLoop();
   } catch (err) {
     const message = (err as Error).message;
@@ -24,10 +25,27 @@ window.__startCapture = async () => {
   }
 };
 
+// Call audio is recorded from the Windows default speaker only. A meeting that
+// plays somewhere else arrives as silence; say so instead of failing quietly.
+const SILENT_CALL_MS = 20_000;
+let callHeardAt = 0;
+let silentWarned = false;
+
 function meterLoop(): void {
   if (!capturing) return;
-  $("lvl-them").style.width = `${capture.level("them") * 100}%`;
+  const them = capture.level("them");
+  $("lvl-them").style.width = `${them * 100}%`;
   $("lvl-me").style.width = `${capture.level("me") * 100}%`;
+  if (record?.kind !== "mock") {
+    if (them > 0.01) {
+      callHeardAt = Date.now();
+      if (silentWarned) warn("");
+      silentWarned = false;
+    } else if (!silentWarned && Date.now() - callHeardAt > SILENT_CALL_MS) {
+      silentWarned = true;
+      warn("No call audio heard. The assistant records the Windows default speaker, so set your meeting app's speaker to the same one. Until then, questions are picked up from your mic.");
+    }
+  }
   requestAnimationFrame(meterLoop);
 }
 
@@ -38,10 +56,20 @@ function warn(text: string): void {
 
 // ---- Captions --------------------------------------------------------------------------------
 
+api.on("partial", (p) => {
+  if (p.speaker !== "them") return;
+  // The line shows three rows at most: keep the newest words in view.
+  const tail = p.text.length > 150 ? `...${p.text.slice(p.text.indexOf(" ", p.text.length - 150))}` : p.text;
+  $("cap-them").textContent = tail;
+  $("cap-them").classList.remove("muted");
+  $("cap-them").classList.add("partial");
+  $("cap-meta").textContent = `${themLabel()} · speaking...`;
+});
+
 api.on("segment", (seg) => {
   if (seg.speaker === "them") {
     $("cap-them").textContent = seg.text;
-    $("cap-them").classList.remove("muted");
+    $("cap-them").classList.remove("muted", "partial");
     $("cap-meta").textContent = `${themLabel()} · ${clock(seg.at - startedAt())}`;
   } else {
     $("cap-me").textContent = `You: ${seg.text}`;
@@ -99,6 +127,15 @@ function paint(card: Card): void {
 
 api.on("answer", (ev) => {
   if (ev.id <= clearedUpTo) return;
+  if (ev.superseded) {
+    const old = cards.get(ev.id);
+    if (old) {
+      cancelAnimationFrame(old.frame);
+      old.el.remove();
+      cards.delete(ev.id);
+    }
+    return;
+  }
   const card = cards.get(ev.id) ?? createCard(ev);
   if (ev.delta) {
     card.text += ev.delta;
@@ -173,12 +210,32 @@ $("btn-end").addEventListener("click", async () => {
   await api.endSession();
 });
 
+/** Says whether this window is being kept out of screen sharing, so it is never assumed. */
+function showPrivacy(): void {
+  const pill = $("privacy");
+  pill.hidden = !settings.hideFromCapture;
+  const [text, cls, title] = {
+    hidden: ["Private", "ok", "This window is left out of screen sharing and recording (best effort: check with a test call)."],
+    "blacked-out": ["Blacked out", "warn", "On this version of Windows, viewers of a shared screen see a black rectangle where this window is."],
+    unsupported: ["Not private", "err", "Hiding from screen sharing is not known to work on this system."],
+  }[settings.captureProtection];
+  pill.textContent = text;
+  pill.className = `pill ${cls}`;
+  pill.title = title;
+}
+
+api.on("settings-changed", (next) => {
+  settings = next;
+  showPrivacy();
+});
+
 setInterval(() => {
   if (record) $("timer").textContent = clock(Date.now() - startedAt());
 }, 500);
 
 async function init(): Promise<void> {
   [record, settings] = await Promise.all([api.liveSession(), api.getSettings()]);
+  showPrivacy();
   if (!record) return;
   $("title").textContent = [record.company, record.position].filter(Boolean).join(" · ") || "Live session";
   $<HTMLInputElement>("auto").checked = settings.autoAnswer;
