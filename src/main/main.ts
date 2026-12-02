@@ -103,7 +103,7 @@ function keepLinksOutside(win: BrowserWindow): void {
 }
 
 /**
- * Applies "Hide Mynah from screen sharing" to every window we own. Native
+ * Applies "Hide the assistant from screen sharing" to every window we own. Native
  * surfaces (toasts, message boxes) are not windows of ours and stay visible to
  * a screen share, so they are avoided while the setting is on.
  */
@@ -119,7 +119,7 @@ function createDashboard(): void {
     height: 760,
     minWidth: 860,
     minHeight: 520,
-    title: "Mynah",
+    title: "Virtual Call Assistant",
     backgroundColor: "#111318",
     titleBarStyle: "hidden",
     titleBarOverlay: { color: "#111318", symbolColor: "#c9cdd6", height: 36 },
@@ -152,7 +152,7 @@ function createOverlay(): BrowserWindow {
     y: area.y + 40,
     minWidth: 360,
     minHeight: 420,
-    title: "Mynah - Live",
+    title: "Virtual Call Assistant - Live",
     backgroundColor: "#111318",
     titleBarStyle: "hidden",
     titleBarOverlay: { color: "#111318", symbolColor: "#c9cdd6", height: 40 },
@@ -248,6 +248,10 @@ transcriber.on("status", (status) => {
   toOverlay("stt-status", status);
 });
 transcriber.on("error", (err) => console.error("[stt]", err));
+// Live captions while the caller is still speaking (not in a mock interview: there the caller is us).
+transcriber.on("partial", (speaker: Speaker, text: string) => {
+  if (live.active && live.record?.kind !== "mock") toOverlay("partial", { speaker, text });
+});
 transcriber.on("segment", (speaker: Speaker, text: string, at: number, durationMs: number) => live.onSegment(speaker, text, at, durationMs));
 
 // ---- IPC -------------------------------------------------------------------------------
@@ -423,7 +427,7 @@ app.whenReady().then(async () => {
       }
       return;
     }
-    const note = new Notification({ title: "Meeting started?", body: `${appName} is using your microphone. Click to start a Mynah session.` });
+    const note = new Notification({ title: "Meeting started?", body: `${appName} is using your microphone. Click to start a session.` });
     note.on("click", () => {
       showDashboard();
       toDashboard("meeting-detected", appName);

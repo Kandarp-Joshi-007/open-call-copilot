@@ -6,6 +6,8 @@
 .captions { padding: 8px 16px 10px; border-bottom: 1px solid var(--border); flex: none; }
 .cap-them { font-size: 16px; line-height: 1.4; color: var(--text); max-height: 4.2em; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
 .cap-them.muted { color: var(--muted); font-size: 14px; }
+/* Still being spoken: the words so far, lighter until the caller pauses. */
+.cap-them.partial { opacity: 0.72; }
 .cap-meta { font-size: 11px; margin-top: 2px; }
 .cap-me { font-size: 12px; color: var(--me); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cap-me:empty { display: none; }

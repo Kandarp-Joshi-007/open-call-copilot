@@ -1,4 +1,4 @@
-// Keeping Mynah's windows out of a screen share. On Windows,
+// Keeping the assistant's windows out of a screen share. On Windows,
 // BrowserWindow.setContentProtection asks the OS to leave a window out of
 // screen capture (SetWindowDisplayAffinity with WDA_EXCLUDEFROMCAPTURE).
 // It is a best-effort OS feature, not a guarantee: the taskbar button,

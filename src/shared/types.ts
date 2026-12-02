@@ -96,7 +96,7 @@ export interface Settings {
   autoAnswer: boolean;
   alwaysOnTop: boolean;
   opacity: number;
-  /** Keep Mynah's windows out of screen sharing and recording (best effort, see privacy.ts). */
+  /** Keep the assistant's windows out of screen sharing and recording (best effort, see privacy.ts). */
   hideFromCapture: boolean;
   modelDir: string;
   detectMeetings: boolean;
@@ -148,6 +148,7 @@ export interface SttStatus {
 
 export type MainEvent =
   | "segment"
+  | "partial"
   | "answer"
   | "stt-status"
   | "sessions-changed"
@@ -199,6 +200,8 @@ export interface MynahApi {
   captureFailed(message: string): void;
 
   on(event: "segment", cb: (seg: Segment) => void): void;
+  /** The caller's words so far, while they are still speaking. Replaced by the next "segment". */
+  on(event: "partial", cb: (p: { speaker: Speaker; text: string }) => void): void;
   on(event: "answer", cb: (ev: AnswerEvent) => void): void;
   on(event: "stt-status", cb: (status: SttStatus) => void): void;
   on(event: "sessions-changed", cb: () => void): void;

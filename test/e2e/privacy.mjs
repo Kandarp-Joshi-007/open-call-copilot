@@ -1,4 +1,4 @@
-// End-to-end test of "Hide Mynah's windows from screen sharing and recording".
+// End-to-end test of "Hide the assistant's windows from screen sharing and recording".
 // Starts the built app (npm run build first) with a throwaway profile, so your
 // real settings, sessions and sign-in are not touched, and drives it like a user.
 //
@@ -130,7 +130,7 @@ async function visibleInCapture(app, page) {
 
 function captureShare(app) {
   return app.evaluate(async ({ BrowserWindow, desktopCapturer, screen }) => {
-    const win = BrowserWindow.getAllWindows().find((w) => w.getTitle() === "Mynah");
+    const win = BrowserWindow.getAllWindows().find((w) => w.getTitle() === "Virtual Call Assistant");
     win.setAlwaysOnTop(true, "screen-saver");
     win.show();
     win.focus();
@@ -156,7 +156,7 @@ function captureShare(app) {
 }
 
 async function main() {
-  console.log(`Mynah screen-share privacy test on ${process.platform} ${os.release()}\n`);
+  console.log(`Virtual Call Assistant screen-share privacy test on ${process.platform} ${os.release()}\n`);
   let app = await launch();
   let dash = await dashboardOf(app);
   await spy(app);
@@ -197,7 +197,7 @@ async function main() {
   const pill = await live.textContent("#privacy");
   check("the live window shows its privacy status", windows ? pill === "Private" || pill === "Blacked out" : pill === "Not private", `pill says "${pill}"`);
   if (windows) {
-    check("Windows reports the live window as protected", await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === "Mynah - Live").isContentProtected()));
+    check("Windows reports the live window as protected", await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === "Virtual Call Assistant - Live").isContentProtected()));
   }
 
   // Off and on again during the session.

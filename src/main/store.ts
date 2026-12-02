@@ -27,7 +27,7 @@ export function recover(r: SessionRecord): void {
   r.endedAt = last || null;
   r.durationMs = r.startedAt ? last - r.startedAt : 0;
   if (!r.notes && r.segments.length) {
-    r.notes = "*Mynah closed before this call ended, so no notes were written. Use **Regenerate notes and feedback** below to write them from the saved transcript.*";
+    r.notes = "*The app closed before this call ended, so no notes were written. Use **Regenerate notes and feedback** below to write them from the saved transcript.*";
   }
 }
 

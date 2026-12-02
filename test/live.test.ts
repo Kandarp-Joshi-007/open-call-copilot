@@ -10,7 +10,7 @@ interface Call {
   finish(text: string): void;
 }
 
-function setup(kind: SessionRecord["kind"] = "real") {
+function setup(kind: SessionRecord["kind"] = "real", mic = { talking: false }) {
   const calls: Call[] = [];
   const events: AnswerEvent[] = [];
   const saves: number[] = [];
@@ -34,7 +34,7 @@ function setup(kind: SessionRecord["kind"] = "real") {
     settings: () => ({ autoAnswer: true, liveEffort: "low", mockQuestions: 3 }) as Settings,
     docs: { get: () => undefined, text: () => "" },
     store: { save: (r: SessionRecord) => saves.push(r.segments.length) },
-    transcriber: { flush: async () => {} },
+    transcriber: { flush: async () => {}, isSpeaking: (s: string) => s === "me" && mic.talking },
     send: (channel: string, payload: unknown) => {
       if (channel === "answer") events.push(payload as AnswerEvent);
       if (channel === "speak") spoken.push(payload as string);
@@ -136,6 +136,33 @@ test("words the mic picked up from the caller are dropped", () => {
   assert.deepEqual(record.segments.map((s) => s.speaker), ["them"]);
 });
 
+test("without call audio, a question heard on the mic is answered", async () => {
+  const { live, calls } = setup();
+  live.onSegment("me", "Tell us about a time you had to manage multiple priorities. How do you prioritize your tasks?");
+  assert.equal(calls.length, 0); // held for the echo check first
+  mock.timers.tick(1500);
+  assert.equal(calls.length, 1);
+  assert.match(question(calls[0])!, /multiple priorities/);
+});
+
+test("without call audio, the Answer button uses what the mic heard", async () => {
+  const { live, calls, events } = setup();
+  live.onSegment("me", "Okay so the role is mostly stakeholder work");
+  mock.timers.tick(1500);
+  void live.answerNow();
+  await settle();
+  assert.equal(events.some((e) => e.error?.includes("Nothing to answer")), false);
+  assert.equal(question(calls.at(-1)!), "Okay so the role is mostly stakeholder work");
+});
+
+test("once call audio is heard, my own questions on the mic are not answered", () => {
+  const { live, calls } = setup();
+  live.onSegment("them", "Thanks for coming in today.");
+  live.onSegment("me", "Could you tell me more about the team structure?");
+  mock.timers.tick(1500);
+  assert.equal(calls.length, 0);
+});
+
 test("mock interview: the interviewer's own voice is not taken as the answer", async () => {
   const { live, record, calls, spoken } = setup("mock");
   live.windowReady();
@@ -151,6 +178,30 @@ test("mock interview: the interviewer's own voice is not taken as the answer", a
   live.onSegment("me", "Sure, I rebuilt our billing pipeline.", done + 5000, 3000);
   mock.timers.tick(8000);
   assert.deepEqual(record.segments.map((s) => [s.speaker, s.text.slice(0, 4)]), [["them", "Than"], ["me", "Sure"]]);
+});
+
+test("mock interview: the interviewer waits while the candidate is still talking", async () => {
+  const mic = { talking: false };
+  const { live, calls, spoken } = setup("mock", mic);
+  live.windowReady();
+  calls[0].finish("Tell me about a project you are proud of.");
+  await settle();
+  mock.timers.tick(3000);
+  live.speakingDone();
+  const done = Date.now();
+  live.onSegment("me", "I rebuilt our billing pipeline.", done + 2000, 2000);
+  mic.talking = true; // ...and goes straight on to the next sentence
+  // Small steps: timers set from inside a timer are only run by a later tick.
+  const wait = (ms: number) => { for (let t = 0; t < ms; t += 100) mock.timers.tick(100); };
+  wait(1500 + 3500 + 2000);
+  await settle();
+  assert.equal(calls.length, 1, "the interviewer must not cut in mid-answer");
+  mic.talking = false;
+  live.onSegment("me", "It halved our cloud bill.", Date.now(), 2500);
+  wait(1500 + 3600);
+  await settle();
+  assert.equal(calls.length, 2);
+  assert.equal(spoken.length, 1);
 });
 
 test("notes are written with the notes model, or the session's when none is set", async () => {

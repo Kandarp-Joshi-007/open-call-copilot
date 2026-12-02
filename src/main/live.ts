@@ -48,6 +48,13 @@ export class LiveController {
   private inflight = new Set<AbortController>();
   private saveTimer: NodeJS.Timeout | undefined;
   private pendingThem: string[] = [];
+  /**
+   * Set once the call audio produces speech. Until then the caller can only be
+   * heard through the mic: the meeting plays on a speaker other than the
+   * Windows default (the only one loopback records), or the interview is in
+   * person. Questions on the mic are answered in the meantime.
+   */
+  private heardCaller = false;
   /** The auto answer to the utterance that is still being heard, if any. */
   private speculative: AbortController | null = null;
   /** Answers replaced by a fuller version of the same question. */
@@ -60,6 +67,8 @@ export class LiveController {
   private speakUntil = 0;
   private interviewerBusy = false;
   private answerSinceTurn = false;
+  /** "me" sentences decoded but still held for the echo check. */
+  private pendingMe = 0;
   private turnTimer: NodeJS.Timeout | undefined;
   private speakTimer: NodeJS.Timeout | undefined;
   private interviewerCtrl: AbortController | null = null;
@@ -80,11 +89,13 @@ export class LiveController {
     this.answeredUpTo = 0;
     this.pendingThem = [];
     this.speculative = null;
+    this.heardCaller = false;
     this.asked = 0;
     this.speaking = false;
     this.speakUntil = 0;
     this.interviewerBusy = false;
     this.answerSinceTurn = false;
+    this.pendingMe = 0;
     this.deps.store.save(record);
     this.deps.sessionsChanged();
   }
@@ -105,19 +116,30 @@ export class LiveController {
       // the last sentence is only decoded after the voice has stopped.
       if (r.kind === "mock" && at - durationMs < this.speakUntil) return;
       const heard = { text, at };
+      this.pendingMe++;
       setTimeout(() => {
+        this.pendingMe--;
         if (!this.active || isEcho(heard, r.segments.filter((s) => s.speaker === "them"))) return;
         this.addSegment("me", text, at);
         if (r.kind === "mock") {
           this.answerSinceTurn = true;
           this.scheduleInterviewerTurn();
+        } else if (!this.heardCaller) {
+          this.callerSaid(text);
         }
       }, ECHO_HOLD_MS);
       return;
     }
 
     if (r.kind === "mock") return; // the interviewer is us, not the call audio
+    if (!this.heardCaller) this.utteranceOver(); // drop mic words gathered as a fallback
+    this.heardCaller = true;
     this.addSegment("them", text, at);
+    this.callerSaid(text);
+  }
+
+  /** Something the caller said: answered automatically once it reads as a question. */
+  private callerSaid(text: string): void {
     this.pendingThem.push(text);
     clearTimeout(this.questionTimer);
     this.questionTimer = setTimeout(() => this.utteranceOver(), QUESTION_SETTLE_MS);
@@ -136,10 +158,10 @@ export class LiveController {
     this.utteranceOver();
     const r = this.record;
     if (!r) return Promise.resolve();
-    const fresh = r.segments.filter((s) => s.speaker === "them" && s.id > this.answeredUpTo);
-    const question = fresh.length
-      ? fresh.map((s) => s.text).join(" ")
-      : (r.segments.findLast((s) => s.speaker === "them")?.text ?? "");
+    // Without call audio the question was heard on the mic.
+    const caller = this.heardCaller ? r.segments.filter((s) => s.speaker === "them") : r.segments;
+    const fresh = caller.filter((s) => s.id > this.answeredUpTo);
+    const question = fresh.length ? fresh.map((s) => s.text).join(" ") : (caller.at(-1)?.text ?? "");
     if (!question) {
       this.emitError("answer", "", "Nothing to answer yet: the caller has not said anything.");
       return Promise.resolve();
@@ -250,9 +272,12 @@ export class LiveController {
     this.inflight.delete(ctrl);
   }
 
-  private scheduleInterviewerTurn(): void {
+  private scheduleInterviewerTurn(delay = MOCK_ANSWER_PAUSE_MS): void {
     clearTimeout(this.turnTimer);
     this.turnTimer = setTimeout(() => {
+      // The pause is counted from the last finished sentence, but the candidate may already be
+      // saying the next one, or it may still be decoding: then the answer is not over yet.
+      if (this.deps.transcriber.isSpeaking?.("me") || this.pendingMe > 0) return this.scheduleInterviewerTurn(500);
       if (this.active && this.answerSinceTurn && !this.speaking && !this.interviewerBusy) void this.interviewerTurn();
     }, MOCK_ANSWER_PAUSE_MS);
   }
